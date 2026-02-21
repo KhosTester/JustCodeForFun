@@ -1,0 +1,1483 @@
+local Rayfield = loadstring(game:HttpGet("https://sirius.menu/rayfield"))()
+
+local Window = Rayfield:CreateWindow({
+   Name = "Femboy Hub (Beta)",
+   LoadingTitle = "Loading...",
+   LoadingSubtitle = "Created By KhosProAlphaSigmaMale",
+   ConfigurationSaving = {Enabled = false},
+   KeySystem = false,
+})
+
+-- ============================================================
+-- SERVICES
+-- ============================================================
+local Players          = game:GetService("Players")
+local RunService       = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local InsertService    = game:GetService("InsertService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+-- ============================================================
+-- NOTIFY HELPER
+-- ============================================================
+local function Notify(title, content, duration)
+    Rayfield:Notify({
+        Title    = title,
+        Content  = content,
+        Duration = duration or 3,
+        Image    = 4483362458,
+    })
+end
+
+-- ============================================================
+-- GLOBAL CONNECTIONS LIST (for Kill UI)
+-- ============================================================
+local AllConnections = {}
+local function trackConn(conn)
+    table.insert(AllConnections, conn)
+    return conn
+end
+
+-- ============================================================
+-- PLAYER & CHARACTER
+-- ============================================================
+local player = Players.LocalPlayer
+
+local function getCharacterAndHrp()
+    local character = player.Character or player.CharacterAdded:Wait()
+    local hrp       = character:WaitForChild("HumanoidRootPart")
+    local humanoid  = character:WaitForChild("Humanoid")
+    return character, hrp, humanoid
+end
+
+local character, hrp, humanoid = getCharacterAndHrp()
+
+-- ============================================================
+-- EDGE BOOST VARIABLES
+-- ============================================================
+local BOOST_POWER                = 80
+local MIN_Y_VELOCITY_TO_ACTIVATE = 1.0
+local isEnabled                  = false
+local Connection                 = nil
+
+-- ============================================================
+-- FLY VARIABLES
+-- ============================================================
+local isFlyEnabled  = false
+local flySpeed      = 50
+local flyBodyVel    = nil
+local flyBodyGyro   = nil
+local flyConn       = nil
+
+-- ============================================================
+-- ESP VARIABLES
+-- ============================================================
+local isEspEnabled   = false
+local espHolder      = nil
+local espRainbowConn = nil
+local WHITE          = Color3.fromRGB(255, 255, 255)
+local BLUE_BORDER    = Color3.fromRGB(0, 120, 255)
+
+-- ============================================================
+-- JUMP BOOST VARIABLES
+-- ============================================================
+local isJumpBoostEnabled = false
+local jumpBoostPower     = 50
+local originalJumpPower  = 50
+
+-- ============================================================
+-- INF JUMP VARIABLES
+-- ============================================================
+local isInfJumpEnabled = false
+local infJumpPower     = 80
+local infJumpConn      = nil
+
+-- ============================================================
+-- AUTO JUMP VARIABLES
+-- ============================================================
+local isAutoJumpEnabled = false
+local autoJumpConn      = nil
+
+-- ============================================================
+-- WALL REMOVER VARIABLES
+-- ============================================================
+local storedParts    = {}
+local processedParts = {}
+local isProcessing   = false
+
+-- ============================================================
+-- WORLD TRANSPARENCY VARIABLES
+-- (Changes ALL parts' Transparency — CanCollide never touched)
+-- ============================================================
+local worldTransLevel  = 0
+local affectedWorldParts = {}  -- stores {part, origTrans}
+
+-- ============================================================
+-- IMPORT MAP / SKYBOX VARIABLES
+-- ============================================================
+local importedMapModel = nil
+local currentSkybox    = nil
+
+-- ============================================================
+-- FAKE EMOTE VARIABLES
+-- ============================================================
+local fakeEmoteEnabled   = false
+local emoteHookInstalled = false
+local currentTag         = nil
+local pendingSlot        = nil
+local blockOriginalEmote = false
+
+-- Slot tables: up to 6 pairs  (triggerEmote → fakeEmote)
+local currentEmotes = table.create(6, "")   -- emote that triggers the swap
+local selectEmotes  = table.create(6, "")   -- emote to fire instead
+local emoteEnabled  = table.create(6, false)
+
+-- Remote references (resolved lazily)
+local EmoteRemote     = nil
+local PassCharInfo    = nil
+local remoteSignal    = nil
+
+-- ============================================================
+-- UI TOGGLE REFERENCES
+-- ============================================================
+local EdgeBoostToggleObj = nil
+local FlyToggleObj       = nil
+local EspToggleObj       = nil
+local JumpBoostToggleObj = nil
+local InfJumpToggleObj   = nil
+local AutoJumpToggleObj  = nil
+
+-- ============================================================
+-- CHARACTER HELPERS
+-- ============================================================
+pcall(function()
+    originalJumpPower = humanoid.JumpPower
+    jumpBoostPower    = originalJumpPower
+end)
+
+player.CharacterAdded:Connect(function()
+    character, hrp, humanoid = getCharacterAndHrp()
+    task.wait(0.5)
+    if isJumpBoostEnabled then
+        pcall(function()
+            humanoid.UseJumpPower = true
+            humanoid.JumpPower    = jumpBoostPower
+        end)
+    end
+end)
+
+-- ============================================================
+-- EDGE BOOST LOGIC
+-- ============================================================
+local function isBouncePart(part)
+    local bounceKeywords = {"bounce","boost","launch","jump","pad","ramp","platform"}
+    local name = string.lower(part.Name)
+    for _, keyword in pairs(bounceKeywords) do
+        if name:find(keyword) then return true end
+    end
+    if part.Parent and (part.Parent:IsA("Model") or part.Parent:IsA("Folder")) then
+        local parentName = string.lower(part.Parent.Name)
+        for _, keyword in pairs(bounceKeywords) do
+            if parentName:find(keyword) then return true end
+        end
+    end
+    return false
+end
+
+local function applyEdgeBoost()
+    if not isEnabled or not hrp or not humanoid or humanoid.Health <= 0 then return end
+    local currentYVelocity = hrp.AssemblyLinearVelocity.Y
+    if currentYVelocity < -MIN_Y_VELOCITY_TO_ACTIVATE then
+        local touchingParts    = hrp:GetTouchingParts()
+        local isTouchingBounce = false
+        local isTouchingEdge   = false
+        if #touchingParts > 0 then
+            for _, part in pairs(touchingParts) do
+                if isBouncePart(part) then isTouchingBounce = true; break end
+            end
+            if not isTouchingBounce then isTouchingEdge = true end
+        end
+        if isTouchingEdge then
+            local h = Vector3.new(hrp.AssemblyLinearVelocity.X, 0, hrp.AssemblyLinearVelocity.Z)
+            hrp.AssemblyLinearVelocity = h + Vector3.new(0, BOOST_POWER, 0)
+        end
+    end
+end
+
+local function enableEdgeBoost()
+    local newChar, newHrp, newHum = getCharacterAndHrp()
+    character, hrp, humanoid = newChar, newHrp, newHum
+    isEnabled = true
+    if Connection then Connection:Disconnect() end
+    Connection = RunService.Stepped:Connect(applyEdgeBoost)
+    Notify("Edge Boost", "✅ Edge Boost ON", 3)
+end
+
+local function disableEdgeBoost()
+    isEnabled = false
+    if Connection then Connection:Disconnect(); Connection = nil end
+    Notify("Edge Boost", "❌ Edge Boost OFF", 3)
+end
+
+-- ============================================================
+-- FLY LOGIC
+-- ============================================================
+local function enableFly()
+    if not hrp or not humanoid then return end
+    isFlyEnabled = true
+    humanoid.PlatformStand = true
+
+    flyBodyVel          = Instance.new("BodyVelocity")
+    flyBodyVel.Velocity = Vector3.new(0, 0, 0)
+    flyBodyVel.MaxForce = Vector3.new(9e9, 9e9, 9e9)
+    flyBodyVel.Parent   = hrp
+
+    flyBodyGyro           = Instance.new("BodyGyro")
+    flyBodyGyro.MaxTorque = Vector3.new(9e9, 9e9, 9e9)
+    flyBodyGyro.P         = 9e4
+    flyBodyGyro.CFrame    = hrp.CFrame
+    flyBodyGyro.Parent    = hrp
+
+    flyConn = RunService.Heartbeat:Connect(function()
+        if not isFlyEnabled or not hrp or not flyBodyVel then return end
+        local cam = workspace.CurrentCamera
+        local dir = Vector3.new(0, 0, 0)
+        local spd = flySpeed * 12
+        if UserInputService:IsKeyDown(Enum.KeyCode.W)         then dir = dir + cam.CFrame.LookVector   end
+        if UserInputService:IsKeyDown(Enum.KeyCode.S)         then dir = dir - cam.CFrame.LookVector   end
+        if UserInputService:IsKeyDown(Enum.KeyCode.A)         then dir = dir - cam.CFrame.RightVector  end
+        if UserInputService:IsKeyDown(Enum.KeyCode.D)         then dir = dir + cam.CFrame.RightVector  end
+        if UserInputService:IsKeyDown(Enum.KeyCode.Space)     then dir = dir + Vector3.new(0, 1, 0)    end
+        if UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) then dir = dir - Vector3.new(0, 1, 0)    end
+        flyBodyVel.Velocity = if dir.Magnitude > 0 then dir.Unit * spd else Vector3.new(0, 0, 0)
+        flyBodyGyro.CFrame  = cam.CFrame
+    end)
+
+    Notify("Fly", "✅ Fly ON", 3)
+end
+
+local function disableFly()
+    isFlyEnabled = false
+    if flyConn     then flyConn:Disconnect();   flyConn     = nil end
+    if flyBodyVel  then flyBodyVel:Destroy();   flyBodyVel  = nil end
+    if flyBodyGyro then flyBodyGyro:Destroy();  flyBodyGyro = nil end
+    if humanoid    then humanoid.PlatformStand = false end
+    if hrp         then pcall(function() hrp.AssemblyLinearVelocity = Vector3.new(0, 0, 0) end) end
+    Notify("Fly", "❌ Fly OFF — movement restored", 3)
+end
+
+-- ============================================================
+-- JUMP BOOST LOGIC
+-- ============================================================
+local function enableJumpBoost()
+    isJumpBoostEnabled = true
+    pcall(function()
+        if humanoid then
+            humanoid.UseJumpPower = true
+            humanoid.JumpPower    = jumpBoostPower
+        end
+    end)
+    Notify("Jump Boost", "✅ Jump Boost ON  (" .. jumpBoostPower .. ")", 3)
+end
+
+local function disableJumpBoost()
+    isJumpBoostEnabled = false
+    pcall(function()
+        if humanoid then
+            humanoid.UseJumpPower = true
+            humanoid.JumpPower    = originalJumpPower
+        end
+    end)
+    Notify("Jump Boost", "❌ Jump Boost OFF — restored to " .. math.round(originalJumpPower), 3)
+end
+
+-- ============================================================
+-- INF JUMP LOGIC
+-- ============================================================
+local function enableInfJump()
+    isInfJumpEnabled = true
+    if infJumpConn then infJumpConn:Disconnect() end
+    infJumpConn = UserInputService.InputBegan:Connect(function(input, gpe)
+        if gpe then return end
+        if input.KeyCode == Enum.KeyCode.Space then
+            if hrp and humanoid and humanoid.Health > 0 then
+                hrp.AssemblyLinearVelocity = Vector3.new(
+                    hrp.AssemblyLinearVelocity.X,
+                    infJumpPower,
+                    hrp.AssemblyLinearVelocity.Z
+                )
+            end
+        end
+    end)
+    Notify("Inf Jump", "✅ Inf Jump ON", 3)
+end
+
+local function disableInfJump()
+    isInfJumpEnabled = false
+    if infJumpConn then infJumpConn:Disconnect(); infJumpConn = nil end
+    if hrp then
+        pcall(function()
+            hrp.AssemblyLinearVelocity = Vector3.new(
+                hrp.AssemblyLinearVelocity.X,
+                math.min(hrp.AssemblyLinearVelocity.Y, 0),
+                hrp.AssemblyLinearVelocity.Z
+            )
+        end)
+    end
+    Notify("Inf Jump", "❌ Inf Jump OFF", 3)
+end
+
+-- ============================================================
+-- AUTO JUMP LOGIC
+-- ============================================================
+local function enableAutoJump()
+    isAutoJumpEnabled = true
+    if autoJumpConn then autoJumpConn:Disconnect() end
+    autoJumpConn = RunService.Heartbeat:Connect(function()
+        if not isAutoJumpEnabled or not humanoid or not hrp then return end
+        if UserInputService:IsKeyDown(Enum.KeyCode.Space) then
+            if humanoid.FloorMaterial ~= Enum.Material.Air then
+                humanoid:ChangeState(Enum.HumanoidStateType.Jumping)
+            end
+        end
+    end)
+    Notify("Auto Jump", "✅ Auto Jump ON  |  Hold [Space] to jump continuously", 3)
+end
+
+local function disableAutoJump()
+    isAutoJumpEnabled = false
+    if autoJumpConn then autoJumpConn:Disconnect(); autoJumpConn = nil end
+    if humanoid then pcall(function() humanoid:ChangeState(Enum.HumanoidStateType.Running) end) end
+    Notify("Auto Jump", "❌ Auto Jump OFF", 3)
+end
+
+-- ============================================================
+-- ESP LOGIC
+-- ============================================================
+local rainbowHue = 0
+
+local function createESP()
+    if espHolder then espHolder:Destroy() end
+    espHolder        = Instance.new("Folder")
+    espHolder.Name   = "FemboyESP"
+    espHolder.Parent = game.CoreGui
+
+    local function setupChar(v)
+        if not v.Character then return end
+        local folder = espHolder:FindFirstChild(v.Name)
+        if not folder then return end
+        folder:ClearAllChildren()
+        local char = v.Character
+        local head = char:FindFirstChild("Head")
+        if not head then return end
+
+        local box               = Instance.new("SelectionBox")
+        box.Name                = "ESPBox"
+        box.Adornee             = char
+        box.Color3              = BLUE_BORDER
+        box.LineThickness       = 0.07
+        box.SurfaceTransparency = 0.9
+        box.SurfaceColor3       = WHITE
+        box.Parent              = folder
+
+        local bill       = Instance.new("BillboardGui")
+        bill.AlwaysOnTop = true
+        bill.Size        = UDim2.new(0, 200, 0, 55)
+        bill.StudsOffset = Vector3.new(0, 3.2, 0)
+        bill.Adornee     = head
+        bill.Parent      = folder
+
+        local nameLbl                  = Instance.new("TextLabel")
+        nameLbl.Size                   = UDim2.new(1, 0, 0.5, 0)
+        nameLbl.BackgroundTransparency = 1
+        nameLbl.Text                   = v.Name
+        nameLbl.TextColor3             = WHITE
+        nameLbl.TextStrokeTransparency = 0
+        nameLbl.TextStrokeColor3       = Color3.fromRGB(0, 0, 0)
+        nameLbl.Font                   = Enum.Font.GothamBold
+        nameLbl.TextSize               = 14
+        nameLbl.Parent                 = bill
+
+        local hpLbl                  = Instance.new("TextLabel")
+        hpLbl.Size                   = UDim2.new(1, 0, 0.5, 0)
+        hpLbl.Position               = UDim2.new(0, 0, 0.5, 0)
+        hpLbl.BackgroundTransparency = 1
+        hpLbl.TextColor3             = Color3.fromRGB(100, 255, 120)
+        hpLbl.TextStrokeTransparency = 0
+        hpLbl.TextStrokeColor3       = Color3.fromRGB(0, 0, 0)
+        hpLbl.Font                   = Enum.Font.GothamBold
+        hpLbl.TextSize               = 12
+        hpLbl.Parent                 = bill
+
+        local function updateHP()
+            local hum = char:FindFirstChild("Humanoid")
+            if hum then
+                local pct  = math.floor((hum.Health / math.max(hum.MaxHealth, 1)) * 100)
+                hpLbl.Text = pct .. "% HP"
+            end
+        end
+        updateHP()
+        local hum = char:FindFirstChild("Humanoid")
+        if hum then hum.Changed:Connect(updateHP) end
+    end
+
+    local function setupPlayer(v)
+        if v == player then return end
+        local folder  = Instance.new("Folder")
+        folder.Name   = v.Name
+        folder.Parent = espHolder
+        setupChar(v)
+        v.CharacterAdded:Connect(function() task.wait(0.5); setupChar(v) end)
+    end
+
+    for _, v in pairs(Players:GetPlayers()) do task.spawn(setupPlayer, v) end
+    Players.PlayerAdded:Connect(setupPlayer)
+    Players.PlayerRemoving:Connect(function(v)
+        if espHolder then
+            local f = espHolder:FindFirstChild(v.Name)
+            if f then f:Destroy() end
+        end
+    end)
+
+    espRainbowConn = RunService.Heartbeat:Connect(function(dt)
+        rainbowHue = (rainbowHue + dt * 0.5) % 1
+        local col  = Color3.fromHSV(rainbowHue, 1, 1)
+        if espHolder then
+            for _, folder in pairs(espHolder:GetChildren()) do
+                local box = folder:FindFirstChild("ESPBox")
+                if box then box.Color3 = col end
+            end
+        end
+    end)
+end
+
+local function removeESP()
+    if espRainbowConn then espRainbowConn:Disconnect(); espRainbowConn = nil end
+    if espHolder       then espHolder:Destroy();        espHolder       = nil end
+end
+
+local function enableESP()
+    isEspEnabled = true
+    createESP()
+    Notify("ESP", "✅ ESP ON", 3)
+end
+
+local function disableESP()
+    isEspEnabled = false
+    removeESP()
+    Notify("ESP", "❌ ESP OFF — overlays removed", 3)
+end
+
+-- ============================================================
+-- WORLD TRANSPARENCY LOGIC
+-- Makes ALL BaseParts transparent visually.
+-- CanCollide is NEVER changed — player can still stand on everything.
+-- Character parts are excluded.
+-- ============================================================
+local function isCharacterPart(obj)
+    -- Skip our own character and any other player characters
+    for _, plr in pairs(Players:GetPlayers()) do
+        local char2 = plr.Character
+        if char2 and obj:IsDescendantOf(char2) then return true end
+    end
+    return false
+end
+
+local function applyWorldTransparency(level)
+    -- First restore all previously affected parts
+    for _, data in pairs(affectedWorldParts) do
+        pcall(function()
+            if data.part and data.part.Parent then
+                data.part.Transparency = data.origTrans
+            end
+        end)
+    end
+    affectedWorldParts = {}
+    worldTransLevel = level
+
+    if level == 0 then
+        Notify("World Transparency", "✅ World restored to fully visible", 3)
+        return
+    end
+
+    local alpha = level / 100
+    local count = 0
+
+    for _, obj in pairs(workspace:GetDescendants()) do
+        if obj:IsA("BasePart") and not isCharacterPart(obj) then
+            local origTrans = obj.Transparency
+            -- Only make it MORE transparent, never more opaque
+            local newTrans = math.max(origTrans, alpha)
+            if newTrans ~= origTrans then
+                table.insert(affectedWorldParts, {part = obj, origTrans = origTrans})
+                pcall(function() obj.Transparency = newTrans end)
+                count = count + 1
+            end
+        end
+    end
+
+    -- Handle Terrain separately
+    pcall(function()
+        local terrain = workspace:FindFirstChildOfClass("Terrain")
+        if terrain then
+            local origTrans = terrain.Transparency
+            table.insert(affectedWorldParts, {part = terrain, origTrans = origTrans})
+            terrain.Transparency = alpha
+        end
+    end)
+
+    Notify("World Transparency",
+        "✅ World " .. level .. "% transparent  (" .. count .. " parts affected)\nPlayers & collision preserved.", 4)
+end
+
+-- ============================================================
+-- WALL REMOVER LOGIC
+-- ============================================================
+local wallRepairKeywords = {
+    "stair","step","ramp","trimp","platform","invisibleplatform",
+    "floor","ground","pad","road","path","bridge"
+}
+
+local function isGameplayPart(name)
+    name = string.lower(name)
+    for _, keyword in pairs(wallRepairKeywords) do
+        if string.find(name, keyword, 1, true) then return true end
+    end
+    return false
+end
+
+local function wallDestroyAndStore()
+    if isProcessing then return 0, 0 end
+    isProcessing = true
+    local destroyedCount, storedCount = 0, 0
+    local parts = {}
+
+    for _, obj in pairs(workspace:GetDescendants()) do
+        if (obj:IsA("BasePart") or obj:IsA("MeshPart")) and not processedParts[obj] then
+            table.insert(parts, obj)
+        end
+    end
+
+    local chunkSize = 50
+    for i = 1, #parts, chunkSize do
+        for j = i, math.min(i + chunkSize - 1, #parts) do
+            local obj = parts[j]
+            if obj and obj.Parent then
+                local name = string.lower(obj.Name)
+                if isGameplayPart(name) then
+                    if obj.CanCollide then
+                        local newPart = obj:Clone()
+                        newPart.Parent = nil
+                        table.insert(storedParts, newPart)
+                        pcall(function() obj:Destroy() end)
+                        storedCount = storedCount + 1
+                    end
+                else
+                    if obj.CanCollide and obj.Transparency >= 0.8 and obj.Position.Y > 50 then
+                        pcall(function() obj:Destroy(); destroyedCount = destroyedCount + 1 end)
+                    end
+                end
+                processedParts[obj] = true
+            end
+        end
+        task.wait()
+    end
+
+    isProcessing = false
+    return storedCount, destroyedCount
+end
+
+local function wallRestoreStoredParts()
+    local restoredCount = 0
+    local mapParent = workspace:FindFirstChild("Map") or workspace:FindFirstChild("Level") or workspace
+    local chunkSize = 25
+    for i = 1, #storedParts, chunkSize do
+        for j = i, math.min(i + chunkSize - 1, #storedParts) do
+            local part = storedParts[j]
+            if part then
+                pcall(function() part.Parent = mapParent; restoredCount = restoredCount + 1 end)
+            end
+        end
+        task.wait()
+    end
+    storedParts    = {}
+    processedParts = {}
+    return restoredCount
+end
+
+local function runWallRemover()
+    Notify("Wall Remover", "🔍 Scanning & removing invisible walls...", 4)
+    task.spawn(function()
+        local stored, destroyed = wallDestroyAndStore()
+        task.wait(0.2)
+        local restored = wallRestoreStoredParts()
+        if destroyed > 0 or restored > 0 or stored > 0 then
+            Notify("Wall Remover",
+                "✅ Done!  Ramps saved: " .. stored ..
+                "  |  Walls removed: " .. destroyed ..
+                "  |  Restored: " .. restored, 6)
+        else
+            Notify("Wall Remover", "✅ No invisible walls found.", 3)
+        end
+    end)
+end
+
+-- ============================================================
+-- FAKE EMOTE LOGIC  (Beta)
+-- Intercepts emote FireServer → fires a different emote instead.
+-- Requires hookmetamethod / firesignal (exploit functions).
+-- ============================================================
+local function readTagFromFolder(f)
+    if not f then return nil end
+    local a = f:GetAttribute("Tag")
+    if a ~= nil then return a end
+    local o = f:FindFirstChild("Tag")
+    if o and o:IsA("ValueBase") then return o.Value end
+    return nil
+end
+
+local function fakeEmoteOnRespawn()
+    currentTag = nil
+    pendingSlot = nil
+    task.spawn(function()
+        local startTime = tick()
+        while tick() - startTime < 10 do
+            local gameFld = workspace:FindFirstChild("Game")
+            if gameFld and gameFld:FindFirstChild("Players") then
+                local pf = gameFld.Players:FindFirstChild(player.Name)
+                if pf then
+                    currentTag = readTagFromFolder(pf)
+                    if currentTag then
+                        local b = tonumber(currentTag)
+                        if b and b >= 0 and b <= 255 then break else currentTag = nil end
+                    end
+                end
+            end
+            task.wait(0.5)
+        end
+    end)
+end
+
+local function fakeFireSelect(slot)
+    if not currentTag then return end
+    local b = tonumber(currentTag)
+    if not b or b < 0 or b > 255 then return end
+    if not selectEmotes[slot] or selectEmotes[slot] == "" then return end
+    local buf = buffer.create(2)
+    buffer.writeu8(buf, 0, b)
+    buffer.writeu8(buf, 1, 17)
+    if remoteSignal then
+        pcall(function() firesignal(remoteSignal, buf, {selectEmotes[slot]}) end)
+    end
+end
+
+local function isValidEmote(emoteName)
+    if emoteName == "" then return false, "" end
+    local normalizedInput = emoteName:gsub("%s+", ""):lower()
+    local emotesFolder = ReplicatedStorage:FindFirstChild("Items")
+    if emotesFolder then
+        emotesFolder = emotesFolder:FindFirstChild("Emotes")
+        if emotesFolder then
+            for _, emoteModule in ipairs(emotesFolder:GetChildren()) do
+                if emoteModule:IsA("ModuleScript") then
+                    if emoteModule.Name:gsub("%s+", ""):lower() == normalizedInput then
+                        return true, emoteModule.Name
+                    end
+                end
+            end
+        end
+    end
+    return false, ""
+end
+
+local function installFakeEmoteHook()
+    if emoteHookInstalled then return true end
+
+    -- Resolve remotes
+    local Events        = ReplicatedStorage:FindFirstChild("Events")
+    local CharFolder    = Events and Events:FindFirstChild("Character")
+    EmoteRemote         = CharFolder and CharFolder:FindFirstChild("Emote")
+    PassCharInfo        = CharFolder and CharFolder:FindFirstChild("PassCharacterInfo")
+    remoteSignal        = PassCharInfo and PassCharInfo.OnClientEvent
+
+    if not EmoteRemote or not PassCharInfo then
+        Notify("Fake Emote", "❌ Game remotes not found — make sure you're in Evade!", 5)
+        return false
+    end
+
+    -- PassCharacterInfo listener
+    PassCharInfo.OnClientEvent:Connect(function()
+        if not pendingSlot then return end
+        local slot = pendingSlot
+        pendingSlot = nil
+        task.wait(0.1)
+        fakeFireSelect(slot)
+    end)
+
+    -- Hook emote FireServer
+    pcall(function()
+        local oldNamecall
+        oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
+            local m
+            pcall(function() m = getnamecallmethod() end)
+            local a = {...}
+            if m == "FireServer" and self == EmoteRemote and type(a[1]) == "string" then
+                if fakeEmoteEnabled then
+                    for i = 1, 6 do
+                        if emoteEnabled[i]
+                           and currentEmotes[i] ~= ""
+                           and a[1]:lower() == currentEmotes[i]:lower() then
+                            pendingSlot = i
+                            blockOriginalEmote = true
+                            task.spawn(function()
+                                pcall(function()
+                                    task.wait(0.1)
+                                    blockOriginalEmote = false
+                                    if pendingSlot == i then
+                                        pendingSlot = nil
+                                        fakeFireSelect(i)
+                                    end
+                                end)
+                            end)
+                            if blockOriginalEmote then return nil end
+                        end
+                    end
+                end
+            end
+            return oldNamecall(self, ...)
+        end)
+    end)
+
+    -- Respawn listener
+    if player.Character then task.spawn(fakeEmoteOnRespawn) end
+    player.CharacterAdded:Connect(function() task.wait(1); fakeEmoteOnRespawn() end)
+
+    emoteHookInstalled = true
+    return true
+end
+
+local function enableFakeEmote()
+    local ok = installFakeEmoteHook()
+    if not ok then return end
+    fakeEmoteEnabled = true
+    Notify("Fake Emote", "✅ Fake Emote ON — active slots will intercept emotes", 4)
+end
+
+local function disableFakeEmote()
+    fakeEmoteEnabled = false
+    Notify("Fake Emote", "❌ Fake Emote OFF — original emotes restored", 3)
+end
+
+-- ============================================================
+-- IMPORT MAP LOGIC
+-- ============================================================
+local function importMap(assetIdRaw)
+    local idStr = tostring(assetIdRaw):match("%d+")
+    if not idStr or idStr == "" then Notify("Import Map", "❌ Invalid Asset ID!", 4); return end
+    local id = tonumber(idStr)
+    if importedMapModel then pcall(function() importedMapModel:Destroy() end); importedMapModel = nil end
+    local ok, result = pcall(function() return InsertService:LoadAsset(id) end)
+    if ok and result then
+        result.Name   = "FemboyImportedMap"
+        result.Parent = workspace
+        importedMapModel = result
+        Notify("Import Map", "✅ Map loaded! (ID: " .. id .. ")", 4)
+    else
+        local ok2, result2 = pcall(function()
+            local models = game:GetObjects("rbxassetid://" .. id)
+            if models and models[1] then
+                local container = Instance.new("Model")
+                container.Name  = "FemboyImportedMap"
+                for _, obj in pairs(models) do obj.Parent = container end
+                container.Parent = workspace
+                return container
+            end
+        end)
+        if ok2 and result2 then
+            importedMapModel = result2
+            Notify("Import Map", "✅ Map loaded! (ID: " .. id .. ")", 4)
+        else
+            Notify("Import Map", "❌ Failed — may be private/invalid.", 5)
+        end
+    end
+end
+
+local function removeImportedMap()
+    if importedMapModel then
+        pcall(function() importedMapModel:Destroy() end)
+        importedMapModel = nil
+        Notify("Import Map", "🗑️ Imported map removed.", 3)
+    else
+        Notify("Import Map", "⚠️ No imported map to remove.", 3)
+    end
+end
+
+-- ============================================================
+-- SKYBOX LOGIC
+-- ============================================================
+local SKY_FACE_NAMES = {"SkyboxBk","SkyboxDn","SkyboxFt","SkyboxLf","SkyboxRt","SkyboxUp"}
+
+local function applySkybox(assetIdRaw)
+    local idStr = tostring(assetIdRaw):match("%d+")
+    if not idStr or idStr == "" then Notify("Sky Change", "❌ Invalid Sky Asset ID!", 4); return end
+    local id       = "rbxassetid://" .. idStr
+    local lighting = game:GetService("Lighting")
+    if currentSkybox then pcall(function() currentSkybox:Destroy() end); currentSkybox = nil end
+    for _, child in pairs(lighting:GetChildren()) do
+        if child:IsA("Sky") then child:Destroy() end
+    end
+    local ok, sky = pcall(function()
+        local objs = game:GetObjects(id)
+        if objs then
+            for _, obj in pairs(objs) do
+                if obj:IsA("Sky") then return obj end
+                for _, child in pairs(obj:GetDescendants()) do
+                    if child:IsA("Sky") then return child end
+                end
+            end
+        end
+    end)
+    if ok and sky then
+        sky.Parent = lighting; currentSkybox = sky
+    else
+        local newSky = Instance.new("Sky")
+        for _, face in pairs(SKY_FACE_NAMES) do pcall(function() newSky[face] = id end) end
+        newSky.Parent = lighting; currentSkybox = newSky
+    end
+    Notify("Sky Change", "✅ Skybox applied! (ID: " .. idStr .. ")", 4)
+end
+
+local function resetSkybox()
+    local lighting = game:GetService("Lighting")
+    if currentSkybox then pcall(function() currentSkybox:Destroy() end); currentSkybox = nil end
+    for _, child in pairs(lighting:GetChildren()) do
+        if child:IsA("Sky") then child:Destroy() end
+    end
+    Notify("Sky Change", "🔄 Skybox reset to default.", 3)
+end
+
+-- ============================================================
+-- KILL UI LOGIC
+-- ============================================================
+local function killUI()
+    if isEnabled      then isEnabled = false; if Connection then Connection:Disconnect(); Connection = nil end end
+    if isFlyEnabled   then disableFly() end
+    if isEspEnabled   then removeESP() end
+    if isJumpBoostEnabled then
+        isJumpBoostEnabled = false
+        pcall(function()
+            if humanoid then humanoid.UseJumpPower = true; humanoid.JumpPower = originalJumpPower end
+        end)
+    end
+    if isInfJumpEnabled  then isInfJumpEnabled = false; if infJumpConn  then infJumpConn:Disconnect();  infJumpConn  = nil end end
+    if isAutoJumpEnabled then isAutoJumpEnabled = false; if autoJumpConn then autoJumpConn:Disconnect(); autoJumpConn = nil end end
+    fakeEmoteEnabled = false
+    applyWorldTransparency(0)
+    if #storedParts > 0 then pcall(function() wallRestoreStoredParts() end) end
+    for _, conn in pairs(AllConnections) do pcall(function() conn:Disconnect() end) end
+    task.wait(0.3)
+    pcall(function() Rayfield:Destroy() end)
+end
+
+-- ============================================================
+-- TABS
+-- ============================================================
+local CreditTab  = Window:CreateTab("Credit",     4483362458)
+local ChangeLog  = Window:CreateTab("Change Log", 4483362458)
+local MainTab    = Window:CreateTab("Main",       4483362458)
+local CustomTab  = Window:CreateTab("Custom",     4483362458)
+local SettingTab = Window:CreateTab("Settings",   4483362458)
+
+-- ============================================================
+-- CREDIT TAB
+-- ============================================================
+CreditTab:CreateSection("Credit Femboy Hub")
+CreditTab:CreateLabel("Femboy Hub (Beta) - Supported for Evade  |  v1.0.9")
+CreditTab:CreateLabel("Created by KhoaProSigmaAlphaMale")
+CreditTab:CreateLabel("Idea inspired from other scripts")
+CreditTab:CreateLabel("Why wouldn't you love a Femboy 😡😡")
+CreditTab:CreateLabel("UI powered by Rayfield")
+
+-- ============================================================
+-- CHANGE LOG TAB
+-- ============================================================
+ChangeLog:CreateSection("Change Log")
+ChangeLog:CreateLabel("v1.0.9 (Beta)")
+ChangeLog:CreateLabel("- REMOVED: Gravity feature completely removed")
+ChangeLog:CreateLabel("- UPGRADED: World Transparency now affects ALL objects in workspace")
+ChangeLog:CreateLabel("- World Transparency: CanCollide is never changed — players still stand on everything")
+ChangeLog:CreateLabel("- World Transparency: Character/player models are excluded from transparency")
+ChangeLog:CreateLabel("- NEW (Beta): Fake Emote Change — intercepts your emote and fires a different one")
+ChangeLog:CreateLabel("- Fake Emote: supports up to 6 simultaneous swap slots")
+ChangeLog:CreateLabel("- Fake Emote: validates emote names against game's emote list")
+ChangeLog:CreateLabel("---")
+ChangeLog:CreateLabel("v1.0.8 (Beta)")
+ChangeLog:CreateLabel("- FIXED: Keybinds now correctly activate features after being changed")
+ChangeLog:CreateLabel("- FIXED: Jump features no longer auto-enable Gravity")
+ChangeLog:CreateLabel("- FIXED: Gravity only applies when toggle is explicitly ON")
+ChangeLog:CreateLabel("- Removed UI Keybind from Settings (Rayfield built-in is sufficient)")
+ChangeLog:CreateLabel("- Added Ground Transparency in Custom tab")
+ChangeLog:CreateLabel("---")
+ChangeLog:CreateLabel("v1.0.7 (Beta)")
+ChangeLog:CreateLabel("- Disabling features resets game state, added Gravity toggle")
+ChangeLog:CreateLabel("- Import Map & Sky presets expanded to 20 each")
+ChangeLog:CreateLabel("---")
+ChangeLog:CreateLabel("v1.0.0–v1.0.6 (Beta)")
+ChangeLog:CreateLabel("- Edge Boost, Fly, ESP, Jump, Settings tab, Wall Remover, FPS Boost")
+
+-- ============================================================
+-- MAIN TAB  –  EDGE BOOST
+-- ============================================================
+MainTab:CreateSection("Edge Boost")
+
+local BoostSliderObj = MainTab:CreateSlider({
+    Name         = "Boost Power",
+    Range        = {0, 400},
+    Increment    = 1,
+    Suffix       = "",
+    CurrentValue = BOOST_POWER,
+    Flag         = "BoostSlider",
+    Callback     = function(Value) BOOST_POWER = Value end,
+})
+
+MainTab:CreateDropdown({
+    Name          = "Quick Preset",
+    Options       = {"0","40","80","120","160","200","240","280","320","360","400"},
+    CurrentOption = {"80"},
+    Flag          = "BoostPreset",
+    Callback      = function(Value)
+        local v = tonumber(Value[1] or Value)
+        if v then
+            BOOST_POWER = v
+            if BoostSliderObj and BoostSliderObj.Set then BoostSliderObj:Set(v) end
+            Notify("Edge Boost", "⚡ Boost Power set to " .. v, 2)
+        end
+    end,
+})
+
+EdgeBoostToggleObj = MainTab:CreateToggle({
+    Name         = "Enable Edge Boost",
+    CurrentValue = false,
+    Flag         = "EdgeBoostToggle",
+    Callback     = function(Value)
+        if Value then enableEdgeBoost() else disableEdgeBoost() end
+    end,
+})
+
+MainTab:CreateKeybind({
+    Name           = "Edge Boost Keybind",
+    CurrentKeybind = "U",
+    HoldToInteract = false,
+    Flag           = "EdgeBoostKeybind",
+    Callback       = function()
+        if EdgeBoostToggleObj then EdgeBoostToggleObj:Set(not isEnabled) end
+    end,
+})
+
+-- ============================================================
+-- MAIN TAB  –  FLY
+-- ============================================================
+MainTab:CreateSection("Fly")
+
+local FlySpeedSliderObj = MainTab:CreateSlider({
+    Name         = "Fly Speed",
+    Range        = {1, 200},
+    Increment    = 1,
+    Suffix       = "",
+    CurrentValue = flySpeed,
+    Flag         = "FlySpeedSlider",
+    Callback     = function(Value) flySpeed = Value end,
+})
+
+MainTab:CreateDropdown({
+    Name          = "Quick Preset",
+    Options       = {"10","25","50","75","100","125","150","175","200"},
+    CurrentOption = {"50"},
+    Flag          = "FlySpeedPreset",
+    Callback      = function(Value)
+        local v = tonumber(Value[1] or Value)
+        if v then
+            flySpeed = v
+            if FlySpeedSliderObj and FlySpeedSliderObj.Set then FlySpeedSliderObj:Set(v) end
+            Notify("Fly", "⚡ Fly Speed set to " .. v, 2)
+        end
+    end,
+})
+
+FlyToggleObj = MainTab:CreateToggle({
+    Name         = "Enable Fly",
+    CurrentValue = false,
+    Flag         = "FlyToggle",
+    Callback     = function(Value)
+        if Value then enableFly() else disableFly() end
+    end,
+})
+
+MainTab:CreateKeybind({
+    Name           = "Fly Keybind",
+    CurrentKeybind = "F",
+    HoldToInteract = false,
+    Flag           = "FlyKeybind",
+    Callback       = function()
+        if FlyToggleObj then FlyToggleObj:Set(not isFlyEnabled) end
+    end,
+})
+
+-- ============================================================
+-- MAIN TAB  –  ESP
+-- ============================================================
+MainTab:CreateSection("ESP")
+
+EspToggleObj = MainTab:CreateToggle({
+    Name         = "Enable ESP",
+    CurrentValue = false,
+    Flag         = "EspToggle",
+    Callback     = function(Value)
+        if Value then enableESP() else disableESP() end
+    end,
+})
+
+MainTab:CreateKeybind({
+    Name           = "ESP Keybind",
+    CurrentKeybind = "E",
+    HoldToInteract = false,
+    Flag           = "EspKeybind",
+    Callback       = function()
+        if EspToggleObj then EspToggleObj:Set(not isEspEnabled) end
+    end,
+})
+
+-- ============================================================
+-- MAIN TAB  –  JUMP BOOST
+-- ============================================================
+MainTab:CreateSection("Jump Boost")
+
+local JumpSliderObj = MainTab:CreateSlider({
+    Name         = "Jump Power",
+    Range        = {20, 300},
+    Increment    = 1,
+    Suffix       = "",
+    CurrentValue = jumpBoostPower,
+    Flag         = "JumpPowerSlider",
+    Callback     = function(Value)
+        jumpBoostPower = Value
+        if isJumpBoostEnabled and humanoid then
+            pcall(function() humanoid.UseJumpPower = true; humanoid.JumpPower = jumpBoostPower end)
+        end
+    end,
+})
+
+MainTab:CreateDropdown({
+    Name          = "Quick Preset",
+    Options       = {"20","60","100","150","200","220","250","280","300"},
+    CurrentOption = {"50"},
+    Flag          = "JumpPreset",
+    Callback      = function(Value)
+        local v = tonumber(Value[1] or Value)
+        if v then
+            jumpBoostPower = v
+            if JumpSliderObj and JumpSliderObj.Set then JumpSliderObj:Set(v) end
+            if isJumpBoostEnabled and humanoid then
+                pcall(function() humanoid.UseJumpPower = true; humanoid.JumpPower = jumpBoostPower end)
+            end
+            Notify("Jump Boost", "⚡ Jump Power set to " .. v, 2)
+        end
+    end,
+})
+
+JumpBoostToggleObj = MainTab:CreateToggle({
+    Name         = "Enable Jump Boost",
+    CurrentValue = false,
+    Flag         = "JumpBoostToggle",
+    Callback     = function(Value)
+        if Value then enableJumpBoost() else disableJumpBoost() end
+    end,
+})
+
+MainTab:CreateKeybind({
+    Name           = "Jump Boost Keybind",
+    CurrentKeybind = "J",
+    HoldToInteract = false,
+    Flag           = "JumpBoostKeybind",
+    Callback       = function()
+        if JumpBoostToggleObj then JumpBoostToggleObj:Set(not isJumpBoostEnabled) end
+    end,
+})
+
+-- ============================================================
+-- MAIN TAB  –  INFINITY JUMP
+-- ============================================================
+MainTab:CreateSection("Infinity Jump")
+MainTab:CreateLabel("Press Space in the air to jump again. Spam Space to fly upward.")
+
+local InfSliderObj = MainTab:CreateSlider({
+    Name         = "Inf Jump Power",
+    Range        = {10, 200},
+    Increment    = 1,
+    Suffix       = "",
+    CurrentValue = infJumpPower,
+    Flag         = "InfJumpSlider",
+    Callback     = function(Value) infJumpPower = Value end,
+})
+
+MainTab:CreateDropdown({
+    Name          = "Quick Preset",
+    Options       = {"20","40","60","80","100","120","150","180","200"},
+    CurrentOption = {"80"},
+    Flag          = "InfJumpPreset",
+    Callback      = function(Value)
+        local v = tonumber(Value[1] or Value)
+        if v then
+            infJumpPower = v
+            if InfSliderObj and InfSliderObj.Set then InfSliderObj:Set(v) end
+            Notify("Inf Jump", "⚡ Inf Jump Power set to " .. v, 2)
+        end
+    end,
+})
+
+InfJumpToggleObj = MainTab:CreateToggle({
+    Name         = "Enable Inf Jump",
+    CurrentValue = false,
+    Flag         = "InfJumpToggle",
+    Callback     = function(Value)
+        if Value then enableInfJump() else disableInfJump() end
+    end,
+})
+
+MainTab:CreateKeybind({
+    Name           = "Inf Jump Keybind",
+    CurrentKeybind = "I",
+    HoldToInteract = false,
+    Flag           = "InfJumpKeybind",
+    Callback       = function()
+        if InfJumpToggleObj then InfJumpToggleObj:Set(not isInfJumpEnabled) end
+    end,
+})
+
+-- ============================================================
+-- MAIN TAB  –  AUTO JUMP
+-- ============================================================
+MainTab:CreateSection("Auto Jump")
+MainTab:CreateLabel("Hold Space to jump repeatedly. Only works on the ground — cannot fly up.")
+
+AutoJumpToggleObj = MainTab:CreateToggle({
+    Name         = "Enable Auto Jump",
+    CurrentValue = false,
+    Flag         = "AutoJumpToggle",
+    Callback     = function(Value)
+        if Value then enableAutoJump() else disableAutoJump() end
+    end,
+})
+
+-- ============================================================
+-- CUSTOM TAB  –  WORLD TRANSPARENCY
+-- ============================================================
+CustomTab:CreateSection("World Transparency")
+CustomTab:CreateLabel("Makes ALL world objects transparent. Players can still stand on them.")
+CustomTab:CreateLabel("Character models are excluded — only world geometry is affected.")
+
+CustomTab:CreateDropdown({
+    Name          = "Transparency Level",
+    Options       = {
+        "0%  — Fully Visible",
+        "25% — Slightly Transparent",
+        "50% — Half Transparent",
+        "100% — Fully Invisible",
+    },
+    CurrentOption = {"0%  — Fully Visible"},
+    Flag          = "WorldTransDropdown",
+    Callback      = function(Value)
+        local selected = Value[1] or Value
+        local level = 0
+        if     selected:find("^0")   then level = 0
+        elseif selected:find("^25")  then level = 25
+        elseif selected:find("^50")  then level = 50
+        elseif selected:find("^100") then level = 100
+        end
+        task.spawn(function() applyWorldTransparency(level) end)
+    end,
+})
+
+CustomTab:CreateButton({
+    Name     = "🔄  Restore World Visibility",
+    Callback = function() applyWorldTransparency(0) end,
+})
+
+-- ============================================================
+-- CUSTOM TAB  –  FAKE EMOTE CHANGE  (Beta)
+-- ============================================================
+CustomTab:CreateSection("Fake Emote Change (Beta)")
+CustomTab:CreateLabel("Intercepts your emote and fires a DIFFERENT one to the server.")
+CustomTab:CreateLabel("Works in Evade. Requires hookmetamethod support in your executor.")
+CustomTab:CreateLabel("Emote names must match exactly (e.g. 'Wave', 'Dance', 'Laugh').")
+CustomTab:CreateLabel("Up to 6 swap slots. Enable a slot then toggle the master switch.")
+
+-- Build 6 input slot pairs
+for i = 1, 6 do
+    CustomTab:CreateSection("Slot " .. i)
+
+    CustomTab:CreateInput({
+        Name            = "Trigger Emote (what YOU use)",
+        PlaceholderText = "e.g. Wave",
+        NumbersOnly     = false,
+        OnEnter         = true,
+        Flag            = "FakeEmoteTrigger" .. i,
+        Callback        = function(Value)
+            currentEmotes[i] = tostring(Value):gsub("^%s*(.-)%s*$", "%1")
+        end,
+    })
+
+    CustomTab:CreateInput({
+        Name            = "Replace With (what SERVER sees)",
+        PlaceholderText = "e.g. Dance",
+        NumbersOnly     = false,
+        OnEnter         = true,
+        Flag            = "FakeEmoteReplace" .. i,
+        Callback        = function(Value)
+            selectEmotes[i] = tostring(Value):gsub("^%s*(.-)%s*$", "%1")
+        end,
+    })
+
+    CustomTab:CreateToggle({
+        Name         = "Enable Slot " .. i,
+        CurrentValue = false,
+        Flag         = "FakeEmoteSlot" .. i,
+        Callback     = function(Value)
+            emoteEnabled[i] = Value
+            if Value and currentEmotes[i] == "" then
+                Notify("Fake Emote", "⚠️ Slot " .. i .. " enabled but Trigger Emote is empty!", 4)
+            elseif Value and selectEmotes[i] == "" then
+                Notify("Fake Emote", "⚠️ Slot " .. i .. " enabled but Replace Emote is empty!", 4)
+            elseif Value then
+                Notify("Fake Emote",
+                    "✅ Slot " .. i .. " active: [" .. currentEmotes[i] .. "] → [" .. selectEmotes[i] .. "]", 3)
+            end
+        end,
+    })
+end
+
+CustomTab:CreateSection("Fake Emote Master Switch")
+
+local FakeEmoteToggleObj = CustomTab:CreateToggle({
+    Name         = "Enable Fake Emote (All Active Slots)",
+    CurrentValue = false,
+    Flag         = "FakeEmoteMaster",
+    Callback     = function(Value)
+        if Value then enableFakeEmote() else disableFakeEmote() end
+    end,
+})
+
+CustomTab:CreateButton({
+    Name     = "🔍  Validate All Slot Emote Names",
+    Callback = function()
+        local msg = ""
+        for i = 1, 6 do
+            if emoteEnabled[i] then
+                local ok1, name1 = isValidEmote(currentEmotes[i])
+                local ok2, name2 = isValidEmote(selectEmotes[i])
+                local line = "Slot " .. i .. ": "
+                line = line .. (ok1 and ("✅ " .. name1) or ("❌ '" .. currentEmotes[i] .. "'"))
+                line = line .. " → "
+                line = line .. (ok2 and ("✅ " .. name2) or ("❌ '" .. selectEmotes[i] .. "'"))
+                msg = msg .. line .. "\n"
+            end
+        end
+        if msg == "" then msg = "No slots are enabled." end
+        Notify("Fake Emote Validation", msg, 8)
+    end,
+})
+
+-- ============================================================
+-- CUSTOM TAB  –  IMPORT MAP  (20 presets)
+-- ============================================================
+CustomTab:CreateSection("Import Map")
+CustomTab:CreateLabel("Select a preset or enter a custom Asset ID to load a map.")
+
+local mapNames = {
+    "Classic","City","Dahood","TSB","Winter",
+    "Sky","BloxFruit","Hidenseek","Obby","TowerObby",
+    "McDonalds","Brookhaven","NewPlanet","JJK","Racing",
+    "Classic2","DrivingEmpire","ArenaPaint","SquidGame","GoblinMap",
+}
+local mapIDs = {
+    "141621194","11486778910","5595565465","72569384252345","11182305499",
+    "79090364524804","11721319853","9857032925","17185279655","79328502404130",
+    "10254568133","14985811598","73308013616318","15009598974","135653057769513",
+    "12889628588","8640311613","115159842494251","8106950117","897595038",
+}
+
+CustomTab:CreateSection("Quick Map Presets (20 Maps)")
+CustomTab:CreateDropdown({
+    Name          = "Select Map & Load",
+    Options       = mapNames,
+    CurrentOption = {mapNames[1]},
+    Flag          = "MapPresetDropdown",
+    Callback      = function(Value)
+        local selected = Value[1] or Value
+        for i, name in ipairs(mapNames) do
+            if name == selected then
+                Notify("Import Map", "⏳ Loading " .. name .. "...", 3)
+                task.spawn(function() importMap(mapIDs[i]) end)
+                break
+            end
+        end
+    end,
+})
+
+CustomTab:CreateSection("Custom Asset ID")
+local customMapAssetID = ""
+CustomTab:CreateInput({
+    Name            = "Enter Map Asset ID",
+    PlaceholderText = "e.g. 12345678",
+    NumbersOnly     = true,
+    OnEnter         = true,
+    Flag            = "CustomMapAssetIDInput",
+    Callback        = function(Value)
+        customMapAssetID = tostring(Value):match("%d+") or ""
+    end,
+})
+CustomTab:CreateButton({
+    Name     = "📥  Import Custom Map",
+    Callback = function()
+        if customMapAssetID == "" then Notify("Import Map", "⚠️ Please enter an Asset ID first.", 3); return end
+        Notify("Import Map", "⏳ Loading map ID: " .. customMapAssetID .. "...", 3)
+        task.spawn(function() importMap(customMapAssetID) end)
+    end,
+})
+CustomTab:CreateButton({
+    Name     = "🗑️  Remove Imported Map",
+    Callback = function() removeImportedMap() end,
+})
+
+-- ============================================================
+-- CUSTOM TAB  –  SKYBOX CHANGE  (20 presets)
+-- ============================================================
+CustomTab:CreateSection("Sky Change")
+CustomTab:CreateLabel("Select a preset sky or enter a custom Asset ID.")
+
+local skyNames = {
+    "Gray","Night","Anime1","Anime2","Anime3",
+    "Anime4","Femboy1","Femboy2","Femboy3","Femboy4",
+    "Aesthetic","CakeUpNight","NightVibe","Rain","Fire",
+    "Brookhaven","Space","Cloud","Space2","Space3",
+}
+local skyIDs = {
+    "130547382131410","128839006185497","125641870562571","127770372529424","110570238374062",
+    "138349252564540","82666462942145","95142505890749","110326016107832","123826538827500",
+    "7108851308","15983996673","15983996673","12376964583","6900508449",
+    "10594723714","11675661848","116402178504134","16262385808","11336743666",
+}
+
+CustomTab:CreateSection("Quick Sky Presets (20 Skies)")
+CustomTab:CreateDropdown({
+    Name          = "Select Sky & Apply",
+    Options       = skyNames,
+    CurrentOption = {skyNames[1]},
+    Flag          = "SkyPresetDropdown",
+    Callback      = function(Value)
+        local selected = Value[1] or Value
+        for i, name in ipairs(skyNames) do
+            if name == selected then
+                Notify("Sky Change", "⏳ Applying " .. name .. " sky...", 2)
+                task.spawn(function() applySkybox(skyIDs[i]) end)
+                break
+            end
+        end
+    end,
+})
+
+CustomTab:CreateSection("Custom Sky AssetID")
+local customSkyID = ""
+CustomTab:CreateInput({
+    Name            = "Custom Sky AssetID",
+    PlaceholderText = "e.g. rbxassetid://130547382131410",
+    NumbersOnly     = false,
+    OnEnter         = true,
+    Flag            = "CustomSkyInput",
+    Callback        = function(Value) customSkyID = tostring(Value) end,
+})
+CustomTab:CreateButton({
+    Name     = "✔️  Apply Custom Sky",
+    Callback = function()
+        if customSkyID == "" then Notify("Sky Change", "⚠️ Please enter a Sky Asset ID first.", 3); return end
+        Notify("Sky Change", "⏳ Applying custom sky...", 2)
+        task.spawn(function() applySkybox(customSkyID) end)
+    end,
+})
+CustomTab:CreateButton({
+    Name     = "🔄  Reset Sky to Default",
+    Callback = function() resetSkybox() end,
+})
+
+-- ============================================================
+-- SETTINGS TAB
+-- ============================================================
+SettingTab:CreateSection("Wall Remover")
+SettingTab:CreateLabel("✅ Wall Remover is active — auto-runs on load.")
+SettingTab:CreateLabel("Removes invisible collision walls from the map automatically.")
+
+SettingTab:CreateButton({
+    Name     = "🔁  Re-run Wall Remover",
+    Callback = function()
+        processedParts = {}
+        runWallRemover()
+    end,
+})
+
+SettingTab:CreateSection("FPS Boost")
+SettingTab:CreateLabel("Lowers visual load to improve FPS. One-time activation.")
+SettingTab:CreateLabel("⚠️ Cannot be undone without rejoining.")
+
+SettingTab:CreateButton({
+    Name     = "🚀  Enable FPS Boost",
+    Callback = function()
+        Notify("FPS Boost", "⏳ Applying FPS optimizations...", 3)
+        task.spawn(function()
+            _G.Settings = {
+                Players = { ["Ignore Me"] = true, ["Ignore Others"] = true },
+                Meshes  = { Destroy = false, LowDetail = true },
+                Images  = { Invisible = true, LowDetail = false, Destroy = false },
+                Other   = {
+                    ["No Particles"]       = true,
+                    ["No Camera Effects"]  = true,
+                    ["No Explosions"]      = true,
+                    ["No Clothes"]         = true,
+                    ["Low Water Graphics"] = true,
+                    ["No Shadows"]         = true,
+                    ["Low Rendering"]      = true,
+                    ["Low Quality Parts"]  = true,
+                },
+            }
+            local ok, err = pcall(function()
+                loadstring(game:HttpGet(
+                    "https://raw.githubusercontent.com/CasperFlyModz/discord.gg-rips/main/FPSBooster.lua"
+                ))()
+            end)
+            if ok then
+                Notify("FPS Boost", "✅ FPS Boost applied! Visual quality reduced for better performance.", 5)
+            else
+                Notify("FPS Boost", "❌ FPS Boost failed: " .. tostring(err), 5)
+            end
+        end)
+    end,
+})
+
+SettingTab:CreateSection("Kill UI")
+SettingTab:CreateLabel("⚠️ Destroys the hub and restores all game defaults.")
+
+SettingTab:CreateButton({
+    Name     = "💀  Kill UI (Destroy Hub)",
+    Callback = function()
+        Notify("Settings", "💀 Killing UI — restoring all game defaults...", 3)
+        task.wait(1)
+        killUI()
+    end,
+})
+
+-- ============================================================
+-- AUTO-RUN WALL REMOVER ON LOAD
+-- ============================================================
+task.spawn(function()
+    task.wait(2)
+    runWallRemover()
+end)
